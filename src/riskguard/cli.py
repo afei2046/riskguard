@@ -243,8 +243,8 @@ def cmd_reset_breaker(args: argparse.Namespace) -> int:
     """人工复位熔断——先打印当初为什么熔断,要求确认,再动手。
 
     退出码:0 = 已复位;1 = 无可复位 / 操作者取消;2 = 错误(存档不存在等)。
-    复位刻意只做成需要人在终端上执行的动作——"不把原因想明白,不许重启"
-    不应该有自动化版本。
+    这是熔断复位的**唯一**入口:MCP 闸门刻意不注册 reset 工具,AI 代理拿不到
+    这个动作——"不把原因想明白,不许重启"必须由人来执行。
     """
     if not os.path.exists(args.state_db):
         print(f"error: 存档不存在:{args.state_db}", file=sys.stderr)
@@ -289,6 +289,28 @@ def cmd_reset_breaker(args: argparse.Namespace) -> int:
         return 0
     finally:
         store.close()
+
+
+def cmd_serve_mcp(args: argparse.Namespace) -> int:
+    """启动 MCP 闸门:持有券商凭据的独立进程,AI 代理只拿得到 stdio 上的四个工具。
+
+    人读输出全走 stderr——stdout 是 MCP 协议信道。凭据经环境变量注入(配置文件里
+    只有变量名),熔断复位不在工具清单里(人工经 ``riskguard reset-breaker``)。
+    """
+    from .gateway import GatewayToolset, load_gateway_config, serve
+
+    gw = load_gateway_config(args.config)
+    try:
+        print(
+            f"riskguard MCP gateway up (config: {args.config}); "
+            "tools: check_order / submit_order / get_digest / run_stress; "
+            "breaker reset is human-only via `riskguard reset-breaker`.",
+            file=sys.stderr,
+        )
+        serve(GatewayToolset(gw.engine, gw.broker))
+        return 0
+    finally:
+        gw.close()
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
@@ -471,7 +493,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     srb = sub.add_parser(
         "reset-breaker",
-        help="人工复盘后复位熔断(打印触发原因并要求确认)。",
+        help="人工复盘后复位熔断(打印触发原因并要求确认)。这是复位的唯一入口:"
+        "MCP 闸门刻意不提供该工具,AI 代理无法自行复位。",
     )
     srb.add_argument("--state-db", required=True, help="存放熔断状态的 SQLite 文件路径")
     srb.add_argument("--state-key", default="default", help="见 check 子命令的说明")
@@ -482,6 +505,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     srb.add_argument("--yes", action="store_true", help="跳过交互确认(脚本用)")
     srb.set_defaults(func=cmd_reset_breaker)
+
+    sm = sub.add_parser(
+        "serve-mcp",
+        help="启动 MCP 闸门进程(stdio):AI 代理经此下单,每笔必过风控,拿不到券商钥匙",
+    )
+    sm.add_argument("--config", required=True, help="riskguard.toml 配置文件路径")
+    sm.set_defaults(func=cmd_serve_mcp)
 
     sr = sub.add_parser("replay", help="买入持有:套风控 vs 不套 的回撤对比")
     sr.add_argument("--preset", default="balanced", choices=sorted(PRESETS))

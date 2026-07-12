@@ -442,3 +442,34 @@ def test_presets_table_shows_ai_gate_rows(capsys):
     assert "日内亏损线" in out
     assert "价格带" in out
     assert "分钟" in out
+
+
+# --------------------------------------------------------------------------- #
+# serve-mcp:MCP 闸门入口
+# --------------------------------------------------------------------------- #
+def test_serve_mcp_config_error_exits_two(tmp_path, capsys):
+    code = main(["serve-mcp", "--config", str(tmp_path / "nope.toml")])
+    assert code == 2
+    assert "error" in capsys.readouterr().err
+
+
+def test_serve_mcp_serves_stdio_session(tmp_path, monkeypatch, capsys):
+    import io
+    import json as _json
+    import sys as _sys
+
+    cfg = tmp_path / "riskguard.toml"
+    cfg.write_text(
+        '[risk]\npreset = "balanced"\n\n[broker]\ntype = "paper"\ncash = 100000\n',
+        encoding="utf-8",
+    )
+    request = _json.dumps({
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                   "clientInfo": {"name": "t", "version": "0"}},
+    })
+    monkeypatch.setattr(_sys, "stdin", io.StringIO(request + "\n"))
+    assert main(["serve-mcp", "--config", str(cfg)]) == 0
+    out = capsys.readouterr().out
+    reply = _json.loads(out.strip().splitlines()[0])
+    assert reply["result"]["serverInfo"]["name"] == "riskguard"
