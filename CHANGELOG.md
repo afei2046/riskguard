@@ -44,6 +44,20 @@
   解释(否则注入 `datetime.utcnow()` 时会话边界按宿主机时区漂移,可在换日之外
   静默清除日内熔断);节流配额大到记录缓冲装不下时在引擎构造期抛 `ConfigError`
   (数不到 cap 的节流是悄悄失效的护栏,fail-closed)。
+### 新增(MCP 闸门)
+- `riskguard.gateway` + `riskguard serve-mcp --config riskguard.toml`:
+  - 独立进程持有券商凭据,AI 代理经 MCP(stdio)只拿到四个工具:`check_order` /
+    `submit_order` / `get_digest` / `run_stress`。组合快照永远来自闸门自己的
+    broker——代理不能自报 equity/持仓骗过限额(多余入参一律拒绝)。
+  - **`reset_breaker` 刻意不是工具**:调用报错并指向人工 CLI 路径("不把原因
+    想明白,不许重启"没有 AI 版本)。
+  - 零依赖:MCP stdio 传输即逐行 JSON-RPC 2.0,纯标准库实现
+    initialize/tools/list/tools/call/ping(protocolVersion 2025-03-26)。工具层与
+    传输解耦,日后可在 extra 里挂官方 SDK 外壳。无 id 的 `tools/call` 拒绝执行
+    (订单绝不在无人收回执的情况下成交)。
+  - `riskguard.toml`:凭据**绝不进配置文件**,只写环境变量名(`api_key_env`/
+    `api_secret_env`);发现真钥匙字面量直接拒绝启动。未知节/键/值一律 fail-closed。
+  - 闸门需要 Python ≥ 3.11(stdlib `tomllib`);核心库保持 3.10 支持。
 
 ## [1.4.0] - 2026-07-10
 

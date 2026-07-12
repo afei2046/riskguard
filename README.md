@@ -96,6 +96,7 @@
 | ⏱️ 日内亏损线 | `DailyLossLimit` | 当日相对开盘锚定亏 `max_daily_loss_pct`(预设 2–5%)即停新仓,换日自动复位——今天到此为止就是到此为止 |
 | 🧤 价格保护带 | `PriceBandRule` | 限价偏离市价超 `max_price_band_pct` 即拒——AI 把 200 打成 2000 的 fat-finger 单走不到券商 |
 | 🚥 下单节流 | `OrderThrottle` | 滚动窗口订单数触顶即拒——失控的 AI 循环最多烧掉一个窗口的配额 |
+| 🚪 MCP 闸门 | `riskguard serve-mcp` | 独立进程持有券商钥匙,AI 代理只拿得到四个工具;熔断复位不在其中 |
 | 🚨 实时哨兵 | `RiskMonitor` | 后台线程盯盘,触线自动踩刹车(撤单 + 平仓)——情绪失控时替你拉闸 |
 | 🌙 每日体检 / 压力测试 | `build_digest` / `run_stress_test` | 结构化摘要给 AI agent 叙述;"如果集体跌 20%"的一次性推演,零副作用 |
 | 📿 防篡改案底 | `JsonlAuditSink` / `SqliteAuditSink` | 每次裁决/熔断/成交都留哈希链记录,可选 HMAC 防伪 |
@@ -161,9 +162,9 @@ engine.size_and_submit(sig, broker.get_portfolio())   # 无正期望时返回 No
 
 ## 🤖 AI 代理闸门:让 AI 动脑,别让它碰扳机
 
-"AI 可以研究、写码、挑毛病,但绝不能直接下单"——说起来容易,做起来有个漏洞:
+"AI 可以研究、写码、挑毛病,但绝不能直接下单"——说起来容易,做起来有两个漏洞:
 
-**AI 特有的失效模式,老三条铁律拦不住。** 失控的代理循环可以在一分钟里打出
+**漏洞一:AI 特有的失效模式,老三条铁律拦不住。** 失控的代理循环可以在一分钟里打出
 几百笔"单笔都合规"的订单;把 200 敲成 2000 的 fat-finger 限价单,仓位上限照样放行;
 当日从平盘急跌 3%,离 15% 的历史高点回撤线还远得很。三件套逐个补上:
 
@@ -176,6 +177,27 @@ engine = RiskEngine(get_preset("balanced"))
 # 减仓单默认完全豁免节流("减仓永远放行"原则原样保留)。想让失控的减仓循环
 # 也有限度?显式设 reduce_only_throttle_factor(如 5.0)opt-in 一个放宽的上限。
 ```
+
+**漏洞二:进程内的库,挡不住会写代码的 AI。** 它可以直接 `import` 券商 SDK,把
+风控整个跳过去。答案是把纪律搬到**进程边界**上——MCP 闸门:
+
+```bash
+# 闸门进程持有券商凭据(经环境变量注入,配置文件里只有变量名):
+$ ALPACA_API_KEY=... ALPACA_API_SECRET=... riskguard serve-mcp --config riskguard.toml
+```
+
+AI 代理经 MCP(stdio)只拿得到四个工具:`check_order` / `submit_order` /
+`get_digest` / `run_stress`。每笔指令必过全部风控规则;组合快照永远来自闸门自己的
+broker,代理不能谎报家底骗过限额;**`reset_breaker` 刻意不存在**——熔断复位必须由
+人在闸门主机上执行:
+
+```bash
+$ riskguard reset-breaker --state-db risk.db          # 打印触发原因 → 人工确认 → 复位
+$ riskguard reset-breaker --state-db risk.db --include-daily   # 显式覆盖日内线(默认只清总线)
+```
+
+零依赖依旧:MCP 的 stdio 传输就是逐行 JSON-RPC 2.0,纯标准库实现(闸门需要
+Python ≥ 3.11 的 `tomllib`;核心库保持 3.10)。
 
 ## 🚨 实时哨兵(kill-switch)
 
@@ -364,6 +386,7 @@ $ riskguard replay --prices 100,96,90,82,75,70    # 套风控 vs 不套 的回�
 - [x] 与 backtesting.py / vectorbt 的一键接线
 - [ ] 审计外部锚定(WORM / 公证)
 - [x] AI 代理闸门三件套:日内亏损线、fat-finger 价格保护带、下单频率节流
+- [x] MCP 闸门(`riskguard serve-mcp`):AI 拿得到接口、拿不到钥匙的独立风控进程
 - [ ] CLI 输出国际化(目前命令行打印内容仅支持中文;库本身的输出已是英文)
 
 已完成的版本历史见 [CHANGELOG](CHANGELOG.md)。
@@ -372,7 +395,7 @@ $ riskguard replay --prices 100,96,90,82,75,70    # 套风控 vs 不套 的回�
 
 ```bash
 pip install -e ".[dev]"
-pytest            # 866 passed,CI 跑 3.10–3.13
+pytest            # 913 passed,CI 跑 3.10–3.13(gateway 配置用例需 3.11+)
 ruff check src     # 干净
 mypy src           # strict 模式,当前仍有已知缺口(类型标注在路上,尚未接入 CI 门禁)
 ```
